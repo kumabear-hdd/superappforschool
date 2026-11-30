@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { extractFirebaseErrorCode, mapAuthErrorMessage, mapFirestoreProfileErrorMessage } from '../lib/firebase/auth-messages.ts'
+import { buildAuthDiagnostic, extractFirebaseErrorCode, mapAuthErrorMessage, mapFirestoreProfileErrorMessage } from '../lib/firebase/auth-messages.ts'
 import { apiResponse, EduverseApiError, readJsonObject } from '../lib/server/eduverse-http.ts'
 import { hasSchoolPermission, hasVerifiedEmail, isActiveSchoolRecord, isPlatformAdminRecord, parseBearerToken } from '../lib/server/eduverse-policy.ts'
 
@@ -107,4 +107,38 @@ test('Firebase Auth v13 and Firestore profile error mapping distinguishes failur
   assert.match(mapFirestoreProfileErrorMessage('permission-denied'), /Akun autentikasi berhasil dibuat.*permission-denied/i)
   assert.match(mapFirestoreProfileErrorMessage('unavailable'), /Cloud Firestore sedang tidak tersedia/i)
   assert.match(mapFirestoreProfileErrorMessage('not-found'), /database Cloud Firestore belum tersedia/i)
+})
+
+test('buildAuthDiagnostic preserves server-converted Firebase codes and classifies non-Firebase errors', () => {
+  const refererError = { code: 'auth/requests-from-referer-https://eduverse.vercel.app-are-blocked.' }
+  const refererDiagnostic = buildAuthDiagnostic('auth-signup', refererError)
+  assert.equal(refererDiagnostic.stage, 'auth-signup')
+  assert.equal(refererDiagnostic.errorCode, 'auth/requests-from-referer-[url]-are-blocked.')
+  assert.equal(refererDiagnostic.errorSource, 'firebase-auth')
+  assert.match(refererDiagnostic.safeMessage, /HTTP referrer/i)
+
+  const apiKeySentenceError = { code: 'auth/api-key-not-valid.-please-pass-a-valid-api-key.' }
+  const apiKeyDiagnostic = buildAuthDiagnostic('auth-signup', apiKeySentenceError)
+  assert.equal(apiKeyDiagnostic.errorCode, 'auth/api-key-not-valid.-please-pass-a-valid-api-key.')
+  assert.match(apiKeyDiagnostic.safeMessage, /NEXT_PUBLIC_FIREBASE_API_KEY/)
+
+  const fetchError = new TypeError('Failed to fetch')
+  const networkDiagnostic = buildAuthDiagnostic('auth-signup', fetchError)
+  assert.equal(networkDiagnostic.stage, 'auth-signup')
+  assert.equal(networkDiagnostic.errorCode, null)
+  assert.equal(networkDiagnostic.errorSource, 'browser-network')
+  assert.match(networkDiagnostic.safeMessage, /TypeError/)
+
+  const recaptchaError = new Error('No reCAPTCHA enterprise script loaded.')
+  const recaptchaDiagnostic = buildAuthDiagnostic('auth-signup', recaptchaError)
+  assert.equal(recaptchaDiagnostic.stage, 'auth-signup')
+  assert.equal(recaptchaDiagnostic.errorCode, null)
+  assert.equal(recaptchaDiagnostic.errorSource, 'firebase-auth')
+  assert.match(recaptchaDiagnostic.safeMessage, /reCAPTCHA/)
+
+  const initError = new Error('IndexedDB unavailable')
+  const initDiagnostic = buildAuthDiagnostic('firebase-init', initError)
+  assert.equal(initDiagnostic.stage, 'firebase-init')
+  assert.equal(initDiagnostic.errorCode, null)
+  assert.equal(initDiagnostic.errorSource, 'firebase-init')
 })

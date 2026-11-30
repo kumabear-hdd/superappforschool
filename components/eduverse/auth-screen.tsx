@@ -3,11 +3,19 @@
 import { useState, type FormEvent } from 'react'
 import { createUserWithEmailAndPassword, GoogleAuthProvider, sendEmailVerification, sendPasswordResetEmail, signInWithEmailAndPassword, signInWithPopup, updateProfile, type User } from 'firebase/auth'
 import { ArrowRight, BookOpenCheck, RefreshCw, ShieldCheck, Sparkles } from 'lucide-react'
-import { extractFirebaseErrorCode, mapAuthErrorMessage, mapFirestoreProfileErrorMessage } from '@/lib/firebase/auth-messages'
+import { buildAuthDiagnostic, extractFirebaseErrorCode, type AuthDiagnostic } from '@/lib/firebase/auth-messages'
 import { getFirebaseServices } from '@/lib/firebase/client'
 import { syncUserProfile } from '@/lib/firebase/user-profile'
 
 type AuthMode = 'login' | 'register' | 'reset'
+
+function logSafeAuthDiagnostic(diagnostic: AuthDiagnostic) {
+  console.warn('[eduverse-auth] Failure diagnostic:', {
+    stage: diagnostic.stage,
+    errorCode: diagnostic.errorCode ?? 'none',
+    errorSource: diagnostic.errorSource,
+  })
+}
 
 export function AuthScreen({ firebaseReady }: { firebaseReady: boolean }) {
   const [mode, setMode] = useState<AuthMode>('login')
@@ -16,8 +24,31 @@ export function AuthScreen({ firebaseReady }: { firebaseReady: boolean }) {
   const [password, setPassword] = useState('')
   const [busy, setBusy] = useState(false)
   const [message, setMessage] = useState('')
-  const [error, setError] = useState('')
+  const [diagnostic, setDiagnostic] = useState<AuthDiagnostic | null>(null)
   const [pendingProfileUser, setPendingProfileUser] = useState<User | null>(null)
+
+  function resolveFirebaseServices(): ReturnType<typeof getFirebaseServices> {
+    try {
+      const services = getFirebaseServices()
+      if (!services) {
+        const initDiagnostic: AuthDiagnostic = {
+          stage: 'firebase-init',
+          errorCode: null,
+          errorSource: 'firebase-init',
+          safeMessage: 'Firebase belum terhubung. Lengkapi konfigurasi proyek sebelum menggunakan autentikasi.',
+        }
+        logSafeAuthDiagnostic(initDiagnostic)
+        setDiagnostic(initDiagnostic)
+        return null
+      }
+      return services
+    } catch (caught) {
+      const initDiagnostic = buildAuthDiagnostic('firebase-init', caught)
+      logSafeAuthDiagnostic(initDiagnostic)
+      setDiagnostic(initDiagnostic)
+      return null
+    }
+  }
 
   async function completeRegistrationProfileAndVerification(
     services: NonNullable<ReturnType<typeof getFirebaseServices>>,
@@ -30,7 +61,10 @@ export function AuthScreen({ firebaseReady }: { firebaseReady: boolean }) {
         await updateProfile(authUser, { displayName: preferredName })
       } catch (caught) {
         const code = extractFirebaseErrorCode(caught)
-        console.warn('[eduverse-auth] Display name update failed:', code || 'unknown')
+        console.warn('[eduverse-auth] Non-fatal stage warning:', {
+          stage: 'auth-profile-update',
+          errorCode: code || 'none',
+        })
       }
     }
 
@@ -38,10 +72,10 @@ export function AuthScreen({ firebaseReady }: { firebaseReady: boolean }) {
       await syncUserProfile(services.db, authUser, preferredName)
       setPendingProfileUser(null)
     } catch (caught) {
-      const code = extractFirebaseErrorCode(caught)
-      console.warn('[eduverse-auth] Registration Firestore profile sync failed:', code || 'unknown')
+      const profileDiagnostic = buildAuthDiagnostic('firestore-profile-sync', caught)
+      logSafeAuthDiagnostic(profileDiagnostic)
       setPendingProfileUser(authUser)
-      setError(mapFirestoreProfileErrorMessage(code))
+      setDiagnostic(profileDiagnostic)
       return
     }
 
@@ -49,19 +83,26 @@ export function AuthScreen({ firebaseReady }: { firebaseReady: boolean }) {
       await sendEmailVerification(authUser)
       setMessage('Akun berhasil dibuat. Periksa email Anda untuk memverifikasi alamat sebelum melanjutkan.')
     } catch (caught) {
-      const code = extractFirebaseErrorCode(caught)
-      console.warn('[eduverse-auth] Verification email dispatch failed:', code || 'unknown')
-      setError(`Akun dan profil berhasil dibuat, namun email verifikasi gagal dikirim (${code || 'unknown'}). Anda dapat mengirim ulang dari halaman verifikasi.`)
+      const verifyDiagnostic = buildAuthDiagnostic('email-verification', caught)
+      logSafeAuthDiagnostic(verifyDiagnostic)
+      setDiagnostic(verifyDiagnostic)
     }
   }
 
   async function handleRetryProfileSync() {
     setMessage('')
-    setError('')
-    const services = getFirebaseServices()
-    const targetUser = pendingProfileUser ?? services?.auth.currentUser ?? null
-    if (!services || !targetUser) {
-      setError('Sesi autentikasi tidak tersedia untuk sinkronisasi profil.')
+    setDiagnostic(null)
+    const services = resolveFirebaseServices()
+    if (!services) return
+
+    const targetUser = pendingProfileUser ?? services.auth.currentUser ?? null
+    if (!targetUser) {
+      setDiagnostic({
+        stage: 'firestore-profile-sync',
+        errorCode: null,
+        errorSource: 'runtime',
+        safeMessage: 'Sesi autentikasi tidak tersedia untuk sinkronisasi profil.',
+      })
       return
     }
 
@@ -76,12 +117,9 @@ export function AuthScreen({ firebaseReady }: { firebaseReady: boolean }) {
   async function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
     setMessage('')
-    setError('')
-    const services = getFirebaseServices()
-    if (!services) {
-      setError('Firebase belum terhubung. Lengkapi konfigurasi proyek sebelum menggunakan autentikasi.')
-      return
-    }
+    setDiagnostic(null)
+    const services = resolveFirebaseServices()
+    if (!services) return
 
     setBusy(true)
     try {
@@ -98,9 +136,9 @@ export function AuthScreen({ firebaseReady }: { firebaseReady: boolean }) {
             authUser = credential.user
             newlyCreated = true
           } catch (caught) {
-            const code = extractFirebaseErrorCode(caught)
-            console.warn('[eduverse-auth] Sign-up failed:', code || 'unknown')
-            setError(mapAuthErrorMessage(code))
+            const signupDiagnostic = buildAuthDiagnostic('auth-signup', caught)
+            logSafeAuthDiagnostic(signupDiagnostic)
+            setDiagnostic(signupDiagnostic)
             return
           }
         }
@@ -114,9 +152,9 @@ export function AuthScreen({ firebaseReady }: { firebaseReady: boolean }) {
           await sendPasswordResetEmail(services.auth, email.trim())
           setMessage('Jika alamat email terdaftar, instruksi pemulihan kata sandi akan dikirim.')
         } catch (caught) {
-          const code = extractFirebaseErrorCode(caught)
-          console.warn('[eduverse-auth] Password reset failed:', code || 'unknown')
-          setError(mapAuthErrorMessage(code))
+          const resetDiagnostic = buildAuthDiagnostic('auth-password-reset', caught)
+          logSafeAuthDiagnostic(resetDiagnostic)
+          setDiagnostic(resetDiagnostic)
         }
         return
       }
@@ -124,9 +162,9 @@ export function AuthScreen({ firebaseReady }: { firebaseReady: boolean }) {
       try {
         await signInWithEmailAndPassword(services.auth, email.trim(), password)
       } catch (caught) {
-        const code = extractFirebaseErrorCode(caught)
-        console.warn('[eduverse-auth] Sign-in failed:', code || 'unknown')
-        setError(mapAuthErrorMessage(code))
+        const signinDiagnostic = buildAuthDiagnostic('auth-signin', caught)
+        logSafeAuthDiagnostic(signinDiagnostic)
+        setDiagnostic(signinDiagnostic)
       }
     } finally {
       setBusy(false)
@@ -135,12 +173,9 @@ export function AuthScreen({ firebaseReady }: { firebaseReady: boolean }) {
 
   async function handleGoogleSignIn() {
     setMessage('')
-    setError('')
-    const services = getFirebaseServices()
-    if (!services) {
-      setError('Firebase belum terhubung. Lengkapi konfigurasi proyek sebelum menggunakan autentikasi.')
-      return
-    }
+    setDiagnostic(null)
+    const services = resolveFirebaseServices()
+    if (!services) return
 
     setBusy(true)
     try {
@@ -151,9 +186,9 @@ export function AuthScreen({ firebaseReady }: { firebaseReady: boolean }) {
         const credential = await signInWithPopup(services.auth, provider)
         signedInUser = credential.user
       } catch (caught) {
-        const code = extractFirebaseErrorCode(caught)
-        console.warn('[eduverse-auth] Google sign-in failed:', code || 'unknown')
-        setError(mapAuthErrorMessage(code))
+        const googleDiagnostic = buildAuthDiagnostic('auth-google-signin', caught)
+        logSafeAuthDiagnostic(googleDiagnostic)
+        setDiagnostic(googleDiagnostic)
         return
       }
 
@@ -161,10 +196,10 @@ export function AuthScreen({ firebaseReady }: { firebaseReady: boolean }) {
         await syncUserProfile(services.db, signedInUser, undefined, { updateExisting: true })
         setPendingProfileUser(null)
       } catch (caught) {
-        const code = extractFirebaseErrorCode(caught)
-        console.warn('[eduverse-auth] Google Firestore profile sync failed:', code || 'unknown')
+        const profileDiagnostic = buildAuthDiagnostic('firestore-profile-sync', caught)
+        logSafeAuthDiagnostic(profileDiagnostic)
         setPendingProfileUser(signedInUser)
-        setError(mapFirestoreProfileErrorMessage(code))
+        setDiagnostic(profileDiagnostic)
       }
     } finally {
       setBusy(false)
@@ -217,8 +252,16 @@ export function AuthScreen({ firebaseReady }: { firebaseReady: boolean }) {
             {mode === 'register' && <label className="field"><span>Nama lengkap</span><input autoComplete="name" value={name} onChange={(event) => setName(event.target.value)} required minLength={2} placeholder="Nama Anda" /></label>}
             <label className="field"><span>Email</span><input type="email" autoComplete="email" value={email} onChange={(event) => setEmail(event.target.value)} required placeholder="nama@sekolah.id" /></label>
             {mode !== 'reset' && <label className="field"><span>Kata sandi</span><input type="password" autoComplete={mode === 'register' ? 'new-password' : 'current-password'} value={password} onChange={(event) => setPassword(event.target.value)} required minLength={mode === 'register' ? 10 : 1} placeholder={mode === 'register' ? 'Minimal 10 karakter' : 'Masukkan kata sandi'} /></label>}
-            {mode === 'login' && <button className="text-action forgot-action" type="button" onClick={() => { setMode('reset'); setMessage(''); setError('') }}>Lupa kata sandi?</button>}
-            {error && <p className="form-feedback form-feedback-error" role="alert">{error}</p>}
+            {mode === 'login' && <button className="text-action forgot-action" type="button" onClick={() => { setMode('reset'); setMessage(''); setDiagnostic(null) }}>Lupa kata sandi?</button>}
+            {diagnostic && (
+              <div className="form-feedback form-feedback-error form-diagnostic" role="alert">
+                <dl className="form-diagnostic-meta">
+                  <div><dt>stage</dt><dd><code>{diagnostic.stage}</code></dd></div>
+                  <div><dt>errorCode</dt><dd><code>{diagnostic.errorCode ?? `tidak-tersedia (${diagnostic.errorSource})`}</code></dd></div>
+                  <div><dt>safeMessage</dt><dd>{diagnostic.safeMessage}</dd></div>
+                </dl>
+              </div>
+            )}
             {message && <p className="form-feedback form-feedback-success" role="status">{message}</p>}
             {pendingProfileUser && (
               <button className="secondary-action auth-submit" type="button" onClick={handleRetryProfileSync} disabled={busy}>
@@ -238,9 +281,9 @@ export function AuthScreen({ firebaseReady }: { firebaseReady: boolean }) {
 
           <div className="auth-switch">
             {mode === 'login' ? <span>Belum memiliki akun?</span> : <span>Sudah memiliki akun?</span>}
-            <button className="text-action" type="button" onClick={() => { setMode(mode === 'login' ? 'register' : 'login'); setError(''); setMessage('') }}>{mode === 'login' ? 'Buat akun' : 'Masuk'}</button>
+            <button className="text-action" type="button" onClick={() => { setMode(mode === 'login' ? 'register' : 'login'); setDiagnostic(null); setMessage('') }}>{mode === 'login' ? 'Buat akun' : 'Masuk'}</button>
           </div>
-          {mode === 'reset' && <button className="back-link" type="button" onClick={() => { setMode('login'); setError(''); setMessage('') }}>Kembali ke halaman masuk</button>}
+          {mode === 'reset' && <button className="back-link" type="button" onClick={() => { setMode('login'); setDiagnostic(null); setMessage('') }}>Kembali ke halaman masuk</button>}
           <p className="auth-legal">Dengan melanjutkan, Anda menyetujui penggunaan EDUVERSE sesuai kebijakan sekolah dan ketentuan privasi yang berlaku.</p>
         </div>
         <div className="auth-panel-bottom"><span>EDUVERSE</span><span>Platform operasional sekolah</span></div>
