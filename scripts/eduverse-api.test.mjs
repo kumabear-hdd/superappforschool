@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { apiResponse, EduverseApiError } from '../lib/server/eduverse-http.ts'
-import { hasSchoolPermission, isPlatformAdminRecord, parseBearerToken } from '../lib/server/eduverse-policy.ts'
+import { apiResponse, EduverseApiError, readJsonObject } from '../lib/server/eduverse-http.ts'
+import { hasSchoolPermission, hasVerifiedEmail, isActiveSchoolRecord, isPlatformAdminRecord, parseBearerToken } from '../lib/server/eduverse-policy.ts'
 
 test('Bearer authentication rejects missing and malformed credentials', () => {
   assert.equal(parseBearerToken(null), null)
@@ -23,6 +23,19 @@ test('inactive memberships and ungranted operations are denied', () => {
   assert.equal(hasSchoolPermission(null, 'teacher-1', 'students.read'), false)
 })
 
+test('inactive or missing school records are denied', () => {
+  assert.equal(isActiveSchoolRecord({ status: 'active' }), true)
+  assert.equal(isActiveSchoolRecord({ status: 'suspended' }), false)
+  assert.equal(isActiveSchoolRecord(undefined), false)
+})
+
+test('email verification requires strict boolean true', () => {
+  assert.equal(hasVerifiedEmail(true), true)
+  assert.equal(hasVerifiedEmail(false), false)
+  assert.equal(hasVerifiedEmail('true'), false)
+  assert.equal(hasVerifiedEmail(undefined), false)
+})
+
 test('platform access requires an active super-admin record', () => {
   assert.equal(isPlatformAdminRecord({ status: 'active', role: 'super_admin' }), true)
   assert.equal(isPlatformAdminRecord({ status: 'active', role: 'school_owner' }), false)
@@ -39,4 +52,44 @@ test('unauthenticated API errors return 401 with no-store headers', async () => 
   assert.deepEqual(await response.json(), {
     error: { code: 'unauthenticated', message: 'Masuk untuk melanjutkan.' },
   })
+})
+
+test('precondition, permission, and server config errors preserve HTTP status codes', async () => {
+  const unverified = await apiResponse(async () => {
+    throw new EduverseApiError('failed-precondition', 'Verifikasi email diperlukan sebelum melanjutkan.', 412)
+  })
+  assert.equal(unverified.status, 412)
+
+  const forbidden = await apiResponse(async () => {
+    throw new EduverseApiError('permission-denied', 'Akses konsol platform memerlukan peran super admin.', 403)
+  })
+  assert.equal(forbidden.status, 403)
+
+  const misconfigured = await apiResponse(async () => {
+    throw new EduverseApiError('server-misconfigured', 'Konfigurasi proyek Firebase server dan klien tidak cocok.', 503)
+  })
+  assert.equal(misconfigured.status, 503)
+})
+
+test('readJsonObject enforces application/json and plain object payloads', async () => {
+  const badContentType = new Request('http://localhost/api/test', {
+    method: 'POST',
+    headers: { 'content-type': 'text/plain' },
+    body: '{}',
+  })
+  await assert.rejects(() => readJsonObject(badContentType), (error) => error instanceof EduverseApiError && error.status === 415)
+
+  const arrayPayload = new Request('http://localhost/api/test', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: '[]',
+  })
+  await assert.rejects(() => readJsonObject(arrayPayload), (error) => error instanceof EduverseApiError && error.status === 400)
+
+  const validPayload = new Request('http://localhost/api/test', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json; charset=utf-8' },
+    body: '{"schoolId":"school-1"}',
+  })
+  assert.deepEqual(await readJsonObject(validPayload), { schoolId: 'school-1' })
 })

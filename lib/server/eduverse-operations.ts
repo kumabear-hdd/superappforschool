@@ -306,6 +306,7 @@ export async function acceptOwnerInvitation(user: AuthenticatedUser, schoolIdInp
       throw new EduverseApiError('already-exists', 'Akun sudah memiliki keanggotaan pada workspace ini.', 409)
     }
 
+    const audit = auditRef(schoolId)
     transaction.create(memberRef, {
       uid: user.uid,
       email: String(user.email).toLowerCase(),
@@ -319,6 +320,12 @@ export async function acceptOwnerInvitation(user: AuthenticatedUser, schoolIdInp
       status: 'accepted',
       acceptedBy: user.uid,
       acceptedAt: FieldValue.serverTimestamp(),
+    })
+    transaction.create(audit, {
+      actorUid: user.uid,
+      action: 'owner_invitation_accepted',
+      invitationId,
+      createdAt: FieldValue.serverTimestamp(),
     })
   })
 

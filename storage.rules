@@ -1,13 +1,16 @@
 rules_version = '2';
 service firebase.storage {
   match /b/{bucket}/o {
-    function signedIn() {
-      return request.auth != null;
+    function verifiedUser() {
+      return request.auth != null && request.auth.token.email_verified == true;
     }
 
     function activeMember(schoolId) {
-      return signedIn()
+      return verifiedUser()
+        && firestore.exists(/databases/(default)/documents/schools/$(schoolId))
+        && firestore.get(/databases/(default)/documents/schools/$(schoolId)).data.status == 'active'
         && firestore.exists(/databases/(default)/documents/schools/$(schoolId)/members/$(request.auth.uid))
+        && firestore.get(/databases/(default)/documents/schools/$(schoolId)/members/$(request.auth.uid)).data.uid == request.auth.uid
         && firestore.get(/databases/(default)/documents/schools/$(schoolId)/members/$(request.auth.uid)).data.status == 'active';
     }
 

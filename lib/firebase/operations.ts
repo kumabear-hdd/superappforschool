@@ -19,19 +19,29 @@ function requireServices() {
 }
 
 async function apiRequest<T>(path: string, method = 'GET', body?: unknown): Promise<T> {
-  const user = requireServices().auth.currentUser
+  const services = requireServices()
+  await services.auth.authStateReady()
+  const user = services.auth.currentUser
   if (!user) throw new Error('Masuk untuk melanjutkan.')
 
-  const idToken = await user.getIdToken()
-  const response = await fetch(path, {
-    method,
-    cache: 'no-store',
-    headers: {
-      Authorization: `Bearer ${idToken}`,
-      ...(body === undefined ? {} : { 'Content-Type': 'application/json' }),
-    },
-    ...(body === undefined ? {} : { body: JSON.stringify(body) }),
-  })
+  const send = async (forceRefresh: boolean) => {
+    const idToken = await user.getIdToken(forceRefresh)
+    return fetch(path, {
+      method,
+      cache: 'no-store',
+      headers: {
+        Authorization: `Bearer ${idToken}`,
+        ...(body === undefined ? {} : { 'Content-Type': 'application/json' }),
+      },
+      ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+    })
+  }
+
+  let response = await send(false)
+  if (response.status === 401 || response.status === 412) {
+    response = await send(true)
+  }
+
   const payload: unknown = await response.json().catch(() => null)
 
   if (!response.ok) {

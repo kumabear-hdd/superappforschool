@@ -10,7 +10,7 @@ service cloud.firestore {
     }
 
     function platformAdmin() {
-      return signedIn()
+      return verifiedUser()
         && exists(/databases/$(database)/documents/platform_users/$(request.auth.uid))
         && get(/databases/$(database)/documents/platform_users/$(request.auth.uid)).data.status == 'active'
         && get(/databases/$(database)/documents/platform_users/$(request.auth.uid)).data.role == 'super_admin';
@@ -20,8 +20,14 @@ service cloud.firestore {
       return /databases/$(database)/documents/schools/$(schoolId)/members/$(request.auth.uid);
     }
 
+    function activeSchool(schoolId) {
+      return exists(/databases/$(database)/documents/schools/$(schoolId))
+        && get(/databases/$(database)/documents/schools/$(schoolId)).data.status == 'active';
+    }
+
     function activeMember(schoolId) {
-      return signedIn()
+      return verifiedUser()
+        && activeSchool(schoolId)
         && exists(memberPath(schoolId))
         && get(memberPath(schoolId)).data.uid == request.auth.uid
         && get(memberPath(schoolId)).data.status == 'active';
@@ -99,7 +105,7 @@ service cloud.firestore {
       }
 
       match /invitations/{invitationId} {
-        allow get: if signedIn()
+        allow get: if verifiedUser()
           && (resource.data.email == request.auth.token.email || hasPermission(schoolId, 'members.read'));
         allow list: if hasPermission(schoolId, 'members.read');
         allow create, update, delete: if false;

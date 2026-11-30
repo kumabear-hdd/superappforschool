@@ -1,9 +1,9 @@
 'use client'
 
 import { useEffect, useState } from 'react'
-import { onAuthStateChanged, reload, sendEmailVerification, signOut, type User } from 'firebase/auth'
+import { onIdTokenChanged, reload, sendEmailVerification, signOut, type User } from 'firebase/auth'
 import useSWR from 'swr'
-import { AlertCircle, ArrowRight, BookOpenCheck, CheckCircle2, LoaderCircle, LogOut, MailCheck, RefreshCw, ShieldCheck } from 'lucide-react'
+import { AlertCircle, BookOpenCheck, LoaderCircle, LogOut, MailCheck, RefreshCw } from 'lucide-react'
 import { AuthScreen } from './auth-screen'
 import { AppShell } from './app-shell'
 import { WorkspaceApplication } from './workspace-application'
@@ -14,9 +14,10 @@ import { getMySchools } from '@/lib/firebase/operations'
 
 export function EduverseApp() {
   const [user, setUser] = useState<User | null>(null)
+  const [authVersion, setAuthVersion] = useState(0)
   const [authReady, setAuthReady] = useState(false)
   const configured = isFirebaseConfigured()
-  const { data: workspaces, error, isLoading, mutate } = useSWR(user?.emailVerified ? ['my-schools', user.uid] : null, getMySchools, { shouldRetryOnError: false })
+  const { data: workspaces, error, isLoading, mutate } = useSWR(user?.emailVerified ? ['my-schools', user.uid, authVersion] : null, getMySchools, { shouldRetryOnError: false })
   const [verificationMessage, setVerificationMessage] = useState('')
   const [verificationError, setVerificationError] = useState('')
 
@@ -26,8 +27,9 @@ export function EduverseApp() {
       setAuthReady(true)
       return
     }
-    return onAuthStateChanged(services.auth, (nextUser) => {
+    return onIdTokenChanged(services.auth, (nextUser) => {
       setUser(nextUser)
+      setAuthVersion((version) => version + 1)
       setAuthReady(true)
     })
   }, [])
@@ -42,6 +44,7 @@ export function EduverseApp() {
       await services.auth.currentUser?.getIdToken(true)
       const currentUser = services.auth.currentUser
       setUser(currentUser)
+      setAuthVersion((version) => version + 1)
       if (currentUser?.emailVerified) setVerificationMessage('Email terverifikasi. Workspace sedang dimuat.')
     } catch {
       setVerificationError('Status verifikasi belum dapat diperbarui. Periksa koneksi dan coba lagi.')
@@ -92,11 +95,21 @@ export function EduverseApp() {
 
   if (isLoading) return <LoadingState label="Memeriksa keanggotaan sekolah" />
   if (error) {
+    const status = typeof error === 'object' && error && 'status' in error ? Number((error as { status?: unknown }).status) : undefined
+    const errorMessage = error instanceof Error && error.message
+      ? error.message
+      : 'Layanan workspace belum tersedia. Periksa koneksi dan coba lagi.'
+    const description = status === 401
+      ? `${errorMessage} Pastikan konfigurasi proyek Firebase klien dan server cocok, lalu coba muat ulang atau masuk kembali.`
+      : status === 412
+        ? errorMessage
+        : errorMessage
+
     return (
       <main className="verification-screen"><section className="verification-card">
         <div className="brand-lockup"><span className="brand-mark"><BookOpenCheck aria-hidden="true" /></span><span>EDUVERSE</span></div>
         <span className="verification-icon verification-icon-warning"><AlertCircle aria-hidden="true" /></span><p className="eyebrow">WORKSPACE</p><h1>Belum dapat memuat sekolah</h1>
-        <p className="verification-copy">Layanan workspace belum tersedia. Periksa koneksi dan coba lagi.</p>
+        <p className="verification-copy">{description}</p>
         <button className="primary-action" onClick={() => mutate()}><span>Coba lagi</span><RefreshCw aria-hidden="true" /></button>
         <button className="back-link" onClick={handleSignOut}><LogOut aria-hidden="true" /> Keluar dari akun</button>
       </section></main>

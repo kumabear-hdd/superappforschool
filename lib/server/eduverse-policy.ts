@@ -24,3 +24,9 @@ export function isPlatformAdminRecord(platformUser: unknown): boolean {
 export function hasVerifiedEmail(emailVerified: unknown): boolean {
   return emailVerified === true
 }
+
+export function isActiveSchoolRecord(school: unknown): boolean {
+  if (!school || typeof school !== 'object' || Array.isArray(school)) return false
+  const record = school as PolicyRecord
+  return record.status === 'active'
+}

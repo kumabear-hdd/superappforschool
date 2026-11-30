@@ -1,7 +1,7 @@
 import type { DecodedIdToken } from 'firebase-admin/auth'
 import { getFirebaseAdminAuth, getFirebaseAdminFirestore } from '@/lib/firebase/admin'
 import { EduverseApiError } from '@/lib/server/eduverse-http'
-import { hasSchoolPermission, hasVerifiedEmail, isPlatformAdminRecord, parseBearerToken } from '@/lib/server/eduverse-policy'
+import { hasSchoolPermission, hasVerifiedEmail, isActiveSchoolRecord, isPlatformAdminRecord, parseBearerToken } from '@/lib/server/eduverse-policy'
 
 export type AuthenticatedUser = {
   uid: string
@@ -30,7 +30,12 @@ export async function requireAuthenticatedUser(request: Request): Promise<Authen
   try {
     decodedToken = await adminAuth.verifyIdToken(token)
   } catch (error) {
-    if (invalidTokenCodes.has(firebaseErrorCode(error) ?? '')) {
+    const code = firebaseErrorCode(error) ?? 'unknown'
+    console.warn('[eduverse-auth] ID token verification failed:', code)
+    if (code === 'auth/user-disabled') {
+      throw new EduverseApiError('permission-denied', 'Akun Anda dinonaktifkan. Hubungi administrator.', 403)
+    }
+    if (invalidTokenCodes.has(code)) {
       throw new EduverseApiError('unauthenticated', 'Sesi tidak valid atau sudah kedaluwarsa. Masuk kembali.', 401)
     }
     throw new EduverseApiError('unavailable', 'Identitas belum dapat diverifikasi. Coba lagi.', 503)
@@ -57,7 +62,7 @@ export async function isPlatformAdmin(uid: string): Promise<boolean> {
 }
 
 export async function requirePlatformAdmin(request: Request): Promise<AuthenticatedUser> {
-  const user = await requireAuthenticatedUser(request)
+  const user = await requireVerifiedUser(request)
   if (!(await isPlatformAdmin(user.uid))) {
     throw new EduverseApiError('permission-denied', 'Akses konsol platform memerlukan peran super admin.', 403)
   }
@@ -69,7 +74,14 @@ export async function requireSchoolPermission(uid: string, schoolId: string, per
     throw new EduverseApiError('invalid-argument', 'Workspace sekolah tidak valid.', 400)
   }
 
-  const memberSnapshot = await getFirebaseAdminFirestore().doc(`schools/${schoolId}/members/${uid}`).get()
+  const db = getFirebaseAdminFirestore()
+  const [schoolSnapshot, memberSnapshot] = await Promise.all([
+    db.doc(`schools/${schoolId}`).get(),
+    db.doc(`schools/${schoolId}/members/${uid}`).get(),
+  ])
+  if (!schoolSnapshot.exists || !isActiveSchoolRecord(schoolSnapshot.data())) {
+    throw new EduverseApiError('permission-denied', 'Workspace sekolah tidak aktif atau tidak tersedia.', 403)
+  }
   const member = memberSnapshot.data()
   if (!memberSnapshot.exists || !member || member.uid !== uid || member.status !== 'active') {
     throw new EduverseApiError('permission-denied', 'Akun tidak memiliki keanggotaan aktif pada workspace ini.', 403)

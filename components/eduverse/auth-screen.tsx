@@ -1,8 +1,8 @@
 'use client'
 
 import { useState, type FormEvent } from 'react'
-import { createUserWithEmailAndPassword, sendEmailVerification, sendPasswordResetEmail, signInWithEmailAndPassword, updateProfile } from 'firebase/auth'
-import { doc, serverTimestamp, setDoc } from 'firebase/firestore'
+import { createUserWithEmailAndPassword, GoogleAuthProvider, sendEmailVerification, sendPasswordResetEmail, signInWithEmailAndPassword, signInWithPopup, updateProfile } from 'firebase/auth'
+import { doc, getDoc, serverTimestamp, setDoc, updateDoc } from 'firebase/firestore'
 import { ArrowRight, BookOpenCheck, ShieldCheck, Sparkles } from 'lucide-react'
 import { getFirebaseServices } from '@/lib/firebase/client'
 
@@ -17,6 +17,11 @@ function authMessage(code: string) {
     'auth/too-many-requests': 'Terlalu banyak percobaan. Coba lagi beberapa saat.',
     'auth/network-request-failed': 'Koneksi terganggu. Periksa jaringan lalu coba lagi.',
     'auth/user-not-found': 'Akun tidak ditemukan. Periksa email atau buat akun baru.',
+    'auth/popup-closed-by-user': 'Jendela masuk Google ditutup sebelum selesai.',
+    'auth/popup-blocked': 'Pop-up diblokir oleh browser. Izinkan pop-up untuk melanjutkan.',
+    'auth/cancelled-popup-request': 'Permintaan masuk Google dibatalkan.',
+    'auth/account-exists-with-different-credential': 'Email ini sudah terdaftar dengan metode masuk lain.',
+    'auth/unauthorized-domain': 'Domain ini belum diotorisasi di Firebase Authentication.',
   }
   return messages[code] ?? 'Permintaan belum berhasil. Periksa kembali data Anda dan coba lagi.'
 }
@@ -64,6 +69,51 @@ export function AuthScreen({ firebaseReady }: { firebaseReady: boolean }) {
       }
 
       await signInWithEmailAndPassword(services.auth, email.trim(), password)
+    } catch (caught) {
+      const code = typeof caught === 'object' && caught && 'code' in caught ? String(caught.code) : ''
+      setError(authMessage(code))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  async function handleGoogleSignIn() {
+    setMessage('')
+    setError('')
+    const services = getFirebaseServices()
+    if (!services) {
+      setError('Firebase belum terhubung. Lengkapi konfigurasi proyek sebelum menggunakan autentikasi.')
+      return
+    }
+
+    setBusy(true)
+    try {
+      const provider = new GoogleAuthProvider()
+      provider.setCustomParameters({ prompt: 'select_account' })
+      const credential = await signInWithPopup(services.auth, provider)
+      const signedInUser = credential.user
+      const normalizedEmail = (signedInUser.email ?? '').trim().toLowerCase()
+      const displayName = signedInUser.displayName?.trim() || normalizedEmail.split('@')[0] || 'Pengguna EDUVERSE'
+      const userRef = doc(services.db, 'users', signedInUser.uid)
+      const existingProfile = await getDoc(userRef)
+
+      if (!existingProfile.exists()) {
+        if (normalizedEmail) {
+          await setDoc(userRef, {
+            uid: signedInUser.uid,
+            fullName: displayName,
+            email: normalizedEmail,
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          })
+        }
+      } else {
+        await updateDoc(userRef, {
+          fullName: displayName,
+          photoURL: signedInUser.photoURL ?? '',
+          updatedAt: serverTimestamp(),
+        })
+      }
     } catch (caught) {
       const code = typeof caught === 'object' && caught && 'code' in caught ? String(caught.code) : ''
       setError(authMessage(code))
@@ -124,6 +174,11 @@ export function AuthScreen({ firebaseReady }: { firebaseReady: boolean }) {
             <button className="primary-action auth-submit" type="submit" disabled={busy || !firebaseReady}>
               <span>{busy ? 'Memproses…' : submitLabel}</span><ArrowRight aria-hidden="true" />
             </button>
+            {mode !== 'reset' && (
+              <button className="secondary-action auth-submit" type="button" onClick={handleGoogleSignIn} disabled={busy || !firebaseReady}>
+                <span>Masuk dengan Google</span>
+              </button>
+            )}
           </form>
 
           <div className="auth-switch">
