@@ -1,0 +1,124 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function signedIn() {
+      return request.auth != null;
+    }
+
+    function verifiedUser() {
+      return signedIn() && request.auth.token.email_verified == true;
+    }
+
+    function platformAdmin() {
+      return signedIn()
+        && exists(/databases/$(database)/documents/platform_users/$(request.auth.uid))
+        && get(/databases/$(database)/documents/platform_users/$(request.auth.uid)).data.status == 'active'
+        && get(/databases/$(database)/documents/platform_users/$(request.auth.uid)).data.role == 'super_admin';
+    }
+
+    function memberPath(schoolId) {
+      return /databases/$(database)/documents/schools/$(schoolId)/members/$(request.auth.uid);
+    }
+
+    function activeMember(schoolId) {
+      return signedIn()
+        && exists(memberPath(schoolId))
+        && get(memberPath(schoolId)).data.uid == request.auth.uid
+        && get(memberPath(schoolId)).data.status == 'active';
+    }
+
+    function hasPermission(schoolId, permission) {
+      return activeMember(schoolId)
+        && get(memberPath(schoolId)).data.permissions is list
+        && permission in get(memberPath(schoolId)).data.permissions;
+    }
+
+    function validSchoolCollection(collectionName) {
+      return collectionName in [
+        'academic_years', 'classes', 'students', 'teachers', 'subjects', 'schedules',
+        'attendance_records', 'achievements', 'extracurriculars', 'disciplinary_records',
+        'counseling_records', 'assignments', 'submissions', 'announcements', 'conversations',
+        'notifications', 'guardians', 'guardian_relationships', 'staff', 'documents'
+      ];
+    }
+
+    match /users/{userId} {
+      allow get: if signedIn() && request.auth.uid == userId;
+      allow list: if false;
+      allow create: if signedIn()
+        && request.auth.uid == userId
+        && request.resource.data.uid == userId
+        && request.resource.data.keys().hasOnly(['uid', 'fullName', 'email', 'createdAt', 'updatedAt'])
+        && request.resource.data.email == request.auth.token.email;
+      allow update: if signedIn()
+        && request.auth.uid == userId
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['fullName', 'photoURL', 'updatedAt']);
+      allow delete: if false;
+    }
+
+    match /school_applications/{applicationId} {
+      allow create: if verifiedUser()
+        && request.resource.data.applicantUid == request.auth.uid
+        && request.resource.data.status == 'pending'
+        && request.resource.data.keys().hasOnly([
+          'applicantUid', 'contactName', 'contactEmail', 'institutionName', 'institutionType',
+          'schoolIdentificationNumber', 'contactPhone', 'province', 'city', 'address',
+          'requestedPlan', 'status', 'createdAt', 'updatedAt'
+        ]);
+      allow get: if signedIn()
+        && (resource.data.applicantUid == request.auth.uid || platformAdmin());
+      allow list: if platformAdmin();
+      allow update, delete: if false;
+    }
+
+    match /platform_users/{userId} {
+      allow get: if signedIn() && request.auth.uid == userId;
+      allow list, create, update, delete: if false;
+    }
+
+    match /platform_audit_logs/{logId} {
+      allow get, list: if platformAdmin();
+      allow create, update, delete: if false;
+    }
+
+    match /schools/{schoolId} {
+      allow get: if activeMember(schoolId);
+      allow list: if false;
+      allow update: if hasPermission(schoolId, 'school.settings.update')
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+          'schoolName', 'institutionType', 'schoolIdentificationNumber', 'address',
+          'province', 'city', 'primaryColor', 'updatedAt', 'updatedBy'
+        ]);
+      allow create, delete: if false;
+
+      match /members/{memberId} {
+        allow get: if activeMember(schoolId)
+          && (memberId == request.auth.uid || hasPermission(schoolId, 'members.read'));
+        allow list: if hasPermission(schoolId, 'members.read');
+        allow create, update, delete: if false;
+      }
+
+      match /invitations/{invitationId} {
+        allow get: if signedIn()
+          && (resource.data.email == request.auth.token.email || hasPermission(schoolId, 'members.read'));
+        allow list: if hasPermission(schoolId, 'members.read');
+        allow create, update, delete: if false;
+      }
+
+      match /audit_logs/{logId} {
+        allow get, list: if hasPermission(schoolId, 'audit_logs.read');
+        allow create, update, delete: if false;
+      }
+
+      match /{collectionName}/{recordId} {
+        allow get, list: if validSchoolCollection(collectionName)
+          && hasPermission(schoolId, collectionName + '.read');
+        allow create, update, delete: if false;
+      }
+    }
+
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

@@ -1,0 +1,47 @@
+rules_version = '2';
+service firebase.storage {
+  match /b/{bucket}/o {
+    function signedIn() {
+      return request.auth != null;
+    }
+
+    function activeMember(schoolId) {
+      return signedIn()
+        && firestore.exists(/databases/(default)/documents/schools/$(schoolId)/members/$(request.auth.uid))
+        && firestore.get(/databases/(default)/documents/schools/$(schoolId)/members/$(request.auth.uid)).data.status == 'active';
+    }
+
+    function hasPermission(schoolId, permission) {
+      return activeMember(schoolId)
+        && permission in firestore.get(/databases/(default)/documents/schools/$(schoolId)/members/$(request.auth.uid)).data.permissions;
+    }
+
+    function allowedContent() {
+      return request.resource.size < 20 * 1024 * 1024
+        && request.resource.contentType.matches('(application/pdf|image/(jpeg|png|webp)|text/plain|application/vnd.openxmlformats-officedocument.(wordprocessingml.document|spreadsheetml.sheet))');
+    }
+
+    match /schools/{schoolId}/{collectionName}/{uploaderId}/{fileName} {
+      allow read: if collectionName in ['documents', 'assignments', 'submissions', 'conversations']
+        && hasPermission(schoolId, collectionName + '.read');
+
+      allow create: if uploaderId == request.auth.uid
+        && allowedContent()
+        && (
+          (collectionName == 'documents' && hasPermission(schoolId, 'documents.upload'))
+          || (collectionName == 'assignments' && hasPermission(schoolId, 'assignments.upload'))
+          || (collectionName == 'submissions' && hasPermission(schoolId, 'submissions.create'))
+          || (collectionName == 'conversations' && hasPermission(schoolId, 'conversations.create'))
+        );
+
+      allow update: if false;
+      allow delete: if uploaderId == request.auth.uid
+        && collectionName in ['documents', 'assignments', 'submissions', 'conversations']
+        && hasPermission(schoolId, collectionName + '.upload');
+    }
+
+    match /{object=**} {
+      allow read, write: if false;
+    }
+  }
+}
