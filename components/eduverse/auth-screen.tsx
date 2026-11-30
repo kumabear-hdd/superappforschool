@@ -1,30 +1,13 @@
 'use client'
 
 import { useState, type FormEvent } from 'react'
-import { createUserWithEmailAndPassword, GoogleAuthProvider, sendEmailVerification, sendPasswordResetEmail, signInWithEmailAndPassword, signInWithPopup, updateProfile } from 'firebase/auth'
-import { doc, getDoc, serverTimestamp, setDoc, updateDoc } from 'firebase/firestore'
-import { ArrowRight, BookOpenCheck, ShieldCheck, Sparkles } from 'lucide-react'
+import { createUserWithEmailAndPassword, GoogleAuthProvider, sendEmailVerification, sendPasswordResetEmail, signInWithEmailAndPassword, signInWithPopup, updateProfile, type User } from 'firebase/auth'
+import { ArrowRight, BookOpenCheck, RefreshCw, ShieldCheck, Sparkles } from 'lucide-react'
+import { extractFirebaseErrorCode, mapAuthErrorMessage, mapFirestoreProfileErrorMessage } from '@/lib/firebase/auth-messages'
 import { getFirebaseServices } from '@/lib/firebase/client'
+import { syncUserProfile } from '@/lib/firebase/user-profile'
 
 type AuthMode = 'login' | 'register' | 'reset'
-
-function authMessage(code: string) {
-  const messages: Record<string, string> = {
-    'auth/invalid-credential': 'Email atau kata sandi tidak sesuai.',
-    'auth/email-already-in-use': 'Email ini sudah terdaftar. Silakan masuk.',
-    'auth/weak-password': 'Gunakan kata sandi yang lebih kuat.',
-    'auth/invalid-email': 'Format email belum benar.',
-    'auth/too-many-requests': 'Terlalu banyak percobaan. Coba lagi beberapa saat.',
-    'auth/network-request-failed': 'Koneksi terganggu. Periksa jaringan lalu coba lagi.',
-    'auth/user-not-found': 'Akun tidak ditemukan. Periksa email atau buat akun baru.',
-    'auth/popup-closed-by-user': 'Jendela masuk Google ditutup sebelum selesai.',
-    'auth/popup-blocked': 'Pop-up diblokir oleh browser. Izinkan pop-up untuk melanjutkan.',
-    'auth/cancelled-popup-request': 'Permintaan masuk Google dibatalkan.',
-    'auth/account-exists-with-different-credential': 'Email ini sudah terdaftar dengan metode masuk lain.',
-    'auth/unauthorized-domain': 'Domain ini belum diotorisasi di Firebase Authentication.',
-  }
-  return messages[code] ?? 'Permintaan belum berhasil. Periksa kembali data Anda dan coba lagi.'
-}
 
 export function AuthScreen({ firebaseReady }: { firebaseReady: boolean }) {
   const [mode, setMode] = useState<AuthMode>('login')
@@ -34,6 +17,61 @@ export function AuthScreen({ firebaseReady }: { firebaseReady: boolean }) {
   const [busy, setBusy] = useState(false)
   const [message, setMessage] = useState('')
   const [error, setError] = useState('')
+  const [pendingProfileUser, setPendingProfileUser] = useState<User | null>(null)
+
+  async function completeRegistrationProfileAndVerification(
+    services: NonNullable<ReturnType<typeof getFirebaseServices>>,
+    authUser: User,
+    preferredName: string,
+    shouldUpdateDisplayName: boolean,
+  ) {
+    if (shouldUpdateDisplayName && preferredName) {
+      try {
+        await updateProfile(authUser, { displayName: preferredName })
+      } catch (caught) {
+        const code = extractFirebaseErrorCode(caught)
+        console.warn('[eduverse-auth] Display name update failed:', code || 'unknown')
+      }
+    }
+
+    try {
+      await syncUserProfile(services.db, authUser, preferredName)
+      setPendingProfileUser(null)
+    } catch (caught) {
+      const code = extractFirebaseErrorCode(caught)
+      console.warn('[eduverse-auth] Registration Firestore profile sync failed:', code || 'unknown')
+      setPendingProfileUser(authUser)
+      setError(mapFirestoreProfileErrorMessage(code))
+      return
+    }
+
+    try {
+      await sendEmailVerification(authUser)
+      setMessage('Akun berhasil dibuat. Periksa email Anda untuk memverifikasi alamat sebelum melanjutkan.')
+    } catch (caught) {
+      const code = extractFirebaseErrorCode(caught)
+      console.warn('[eduverse-auth] Verification email dispatch failed:', code || 'unknown')
+      setError(`Akun dan profil berhasil dibuat, namun email verifikasi gagal dikirim (${code || 'unknown'}). Anda dapat mengirim ulang dari halaman verifikasi.`)
+    }
+  }
+
+  async function handleRetryProfileSync() {
+    setMessage('')
+    setError('')
+    const services = getFirebaseServices()
+    const targetUser = pendingProfileUser ?? services?.auth.currentUser ?? null
+    if (!services || !targetUser) {
+      setError('Sesi autentikasi tidak tersedia untuk sinkronisasi profil.')
+      return
+    }
+
+    setBusy(true)
+    try {
+      await completeRegistrationProfileAndVerification(services, targetUser, name.trim(), false)
+    } finally {
+      setBusy(false)
+    }
+  }
 
   async function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
@@ -48,30 +86,48 @@ export function AuthScreen({ firebaseReady }: { firebaseReady: boolean }) {
     setBusy(true)
     try {
       if (mode === 'register') {
-        const credential = await createUserWithEmailAndPassword(services.auth, email.trim(), password)
-        await updateProfile(credential.user, { displayName: name.trim() })
-        await setDoc(doc(services.db, 'users', credential.user.uid), {
-          uid: credential.user.uid,
-          fullName: name.trim(),
-          email: email.trim().toLowerCase(),
-          createdAt: serverTimestamp(),
-          updatedAt: serverTimestamp(),
-        })
-        await sendEmailVerification(credential.user)
-        setMessage('Akun berhasil dibuat. Periksa email Anda untuk memverifikasi alamat sebelum melanjutkan.')
+        const existingUser = pendingProfileUser ?? services.auth.currentUser
+        let authUser: User
+        let newlyCreated = false
+
+        if (existingUser) {
+          authUser = existingUser
+        } else {
+          try {
+            const credential = await createUserWithEmailAndPassword(services.auth, email.trim(), password)
+            authUser = credential.user
+            newlyCreated = true
+          } catch (caught) {
+            const code = extractFirebaseErrorCode(caught)
+            console.warn('[eduverse-auth] Sign-up failed:', code || 'unknown')
+            setError(mapAuthErrorMessage(code))
+            return
+          }
+        }
+
+        await completeRegistrationProfileAndVerification(services, authUser, name.trim(), newlyCreated)
         return
       }
 
       if (mode === 'reset') {
-        await sendPasswordResetEmail(services.auth, email.trim())
-        setMessage('Jika alamat email terdaftar, instruksi pemulihan kata sandi akan dikirim.')
+        try {
+          await sendPasswordResetEmail(services.auth, email.trim())
+          setMessage('Jika alamat email terdaftar, instruksi pemulihan kata sandi akan dikirim.')
+        } catch (caught) {
+          const code = extractFirebaseErrorCode(caught)
+          console.warn('[eduverse-auth] Password reset failed:', code || 'unknown')
+          setError(mapAuthErrorMessage(code))
+        }
         return
       }
 
-      await signInWithEmailAndPassword(services.auth, email.trim(), password)
-    } catch (caught) {
-      const code = typeof caught === 'object' && caught && 'code' in caught ? String(caught.code) : ''
-      setError(authMessage(code))
+      try {
+        await signInWithEmailAndPassword(services.auth, email.trim(), password)
+      } catch (caught) {
+        const code = extractFirebaseErrorCode(caught)
+        console.warn('[eduverse-auth] Sign-in failed:', code || 'unknown')
+        setError(mapAuthErrorMessage(code))
+      }
     } finally {
       setBusy(false)
     }
@@ -88,35 +144,28 @@ export function AuthScreen({ firebaseReady }: { firebaseReady: boolean }) {
 
     setBusy(true)
     try {
-      const provider = new GoogleAuthProvider()
-      provider.setCustomParameters({ prompt: 'select_account' })
-      const credential = await signInWithPopup(services.auth, provider)
-      const signedInUser = credential.user
-      const normalizedEmail = (signedInUser.email ?? '').trim().toLowerCase()
-      const displayName = signedInUser.displayName?.trim() || normalizedEmail.split('@')[0] || 'Pengguna EDUVERSE'
-      const userRef = doc(services.db, 'users', signedInUser.uid)
-      const existingProfile = await getDoc(userRef)
-
-      if (!existingProfile.exists()) {
-        if (normalizedEmail) {
-          await setDoc(userRef, {
-            uid: signedInUser.uid,
-            fullName: displayName,
-            email: normalizedEmail,
-            createdAt: serverTimestamp(),
-            updatedAt: serverTimestamp(),
-          })
-        }
-      } else {
-        await updateDoc(userRef, {
-          fullName: displayName,
-          photoURL: signedInUser.photoURL ?? '',
-          updatedAt: serverTimestamp(),
-        })
+      let signedInUser: User
+      try {
+        const provider = new GoogleAuthProvider()
+        provider.setCustomParameters({ prompt: 'select_account' })
+        const credential = await signInWithPopup(services.auth, provider)
+        signedInUser = credential.user
+      } catch (caught) {
+        const code = extractFirebaseErrorCode(caught)
+        console.warn('[eduverse-auth] Google sign-in failed:', code || 'unknown')
+        setError(mapAuthErrorMessage(code))
+        return
       }
-    } catch (caught) {
-      const code = typeof caught === 'object' && caught && 'code' in caught ? String(caught.code) : ''
-      setError(authMessage(code))
+
+      try {
+        await syncUserProfile(services.db, signedInUser, undefined, { updateExisting: true })
+        setPendingProfileUser(null)
+      } catch (caught) {
+        const code = extractFirebaseErrorCode(caught)
+        console.warn('[eduverse-auth] Google Firestore profile sync failed:', code || 'unknown')
+        setPendingProfileUser(signedInUser)
+        setError(mapFirestoreProfileErrorMessage(code))
+      }
     } finally {
       setBusy(false)
     }
@@ -171,6 +220,12 @@ export function AuthScreen({ firebaseReady }: { firebaseReady: boolean }) {
             {mode === 'login' && <button className="text-action forgot-action" type="button" onClick={() => { setMode('reset'); setMessage(''); setError('') }}>Lupa kata sandi?</button>}
             {error && <p className="form-feedback form-feedback-error" role="alert">{error}</p>}
             {message && <p className="form-feedback form-feedback-success" role="status">{message}</p>}
+            {pendingProfileUser && (
+              <button className="secondary-action auth-submit" type="button" onClick={handleRetryProfileSync} disabled={busy}>
+                <RefreshCw aria-hidden="true" />
+                <span>Coba simpan profil lagi</span>
+              </button>
+            )}
             <button className="primary-action auth-submit" type="submit" disabled={busy || !firebaseReady}>
               <span>{busy ? 'Memproses…' : submitLabel}</span><ArrowRight aria-hidden="true" />
             </button>

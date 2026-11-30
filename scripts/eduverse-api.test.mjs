@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
+import { extractFirebaseErrorCode, mapAuthErrorMessage, mapFirestoreProfileErrorMessage } from '../lib/firebase/auth-messages.ts'
 import { apiResponse, EduverseApiError, readJsonObject } from '../lib/server/eduverse-http.ts'
 import { hasSchoolPermission, hasVerifiedEmail, isActiveSchoolRecord, isPlatformAdminRecord, parseBearerToken } from '../lib/server/eduverse-policy.ts'
 
@@ -92,4 +93,18 @@ test('readJsonObject enforces application/json and plain object payloads', async
     body: '{"schoolId":"school-1"}',
   })
   assert.deepEqual(await readJsonObject(validPayload), { schoolId: 'school-1' })
+})
+
+test('Firebase Auth v13 and Firestore profile error mapping distinguishes failure steps safely', () => {
+  assert.equal(extractFirebaseErrorCode({ code: 'auth/operation-not-allowed' }), 'auth/operation-not-allowed')
+  assert.equal(extractFirebaseErrorCode({ code: 'secret token with spaces' }), '')
+  assert.match(mapAuthErrorMessage('auth/operation-not-allowed'), /belum diaktifkan/i)
+  assert.match(mapAuthErrorMessage('auth/password-does-not-meet-requirements'), /kebijakan keamanan/i)
+  assert.match(mapAuthErrorMessage('auth/admin-restricted-operation'), /dibatasi/i)
+  assert.match(mapAuthErrorMessage('auth/invalid-api-key'), /kunci API/i)
+  assert.match(mapAuthErrorMessage('auth/custom-future-code'), /auth\/custom-future-code/)
+
+  assert.match(mapFirestoreProfileErrorMessage('permission-denied'), /Akun autentikasi berhasil dibuat.*permission-denied/i)
+  assert.match(mapFirestoreProfileErrorMessage('unavailable'), /Cloud Firestore sedang tidak tersedia/i)
+  assert.match(mapFirestoreProfileErrorMessage('not-found'), /database Cloud Firestore belum tersedia/i)
 })

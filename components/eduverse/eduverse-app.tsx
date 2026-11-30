@@ -10,6 +10,8 @@ import { WorkspaceApplication } from './workspace-application'
 import { PlatformConsole } from './platform-console'
 import { OwnerInvitations } from './owner-invitations'
 import { getFirebaseServices, isFirebaseConfigured } from '@/lib/firebase/client'
+import { extractFirebaseErrorCode, mapFirestoreProfileErrorMessage } from '@/lib/firebase/auth-messages'
+import { syncUserProfile } from '@/lib/firebase/user-profile'
 import { getMySchools } from '@/lib/firebase/operations'
 
 export function EduverseApp() {
@@ -20,6 +22,9 @@ export function EduverseApp() {
   const { data: workspaces, error, isLoading, mutate } = useSWR(user?.emailVerified ? ['my-schools', user.uid, authVersion] : null, getMySchools, { shouldRetryOnError: false })
   const [verificationMessage, setVerificationMessage] = useState('')
   const [verificationError, setVerificationError] = useState('')
+  const [profileSyncError, setProfileSyncError] = useState('')
+  const [profileSyncBusy, setProfileSyncBusy] = useState(false)
+  const currentUid = user?.uid ?? ''
 
   useEffect(() => {
     const services = getFirebaseServices()
@@ -31,8 +36,31 @@ export function EduverseApp() {
       setUser(nextUser)
       setAuthVersion((version) => version + 1)
       setAuthReady(true)
+      if (!nextUser) setProfileSyncError('')
     })
   }, [])
+
+  useEffect(() => {
+    if (!currentUid) return
+    const services = getFirebaseServices()
+    const currentUser = services?.auth.currentUser
+    if (!services || !currentUser || currentUser.uid !== currentUid) return
+
+    let active = true
+    syncUserProfile(services.db, currentUser)
+      .then(() => {
+        if (active) setProfileSyncError('')
+      })
+      .catch((caught) => {
+        const code = extractFirebaseErrorCode(caught)
+        console.warn('[eduverse-auth] Background profile sync failed:', code || 'unknown')
+        if (active) setProfileSyncError(mapFirestoreProfileErrorMessage(code))
+      })
+
+    return () => {
+      active = false
+    }
+  }, [currentUid])
 
   async function refreshVerification() {
     setVerificationMessage('')
@@ -64,10 +92,29 @@ export function EduverseApp() {
     }
   }
 
+  async function retryProfileSync() {
+    const services = getFirebaseServices()
+    const currentUser = services?.auth.currentUser
+    if (!services || !currentUser) return
+    setProfileSyncBusy(true)
+    setProfileSyncError('')
+    try {
+      await syncUserProfile(services.db, currentUser)
+      setVerificationMessage('Profil pengguna berhasil disinkronkan.')
+    } catch (caught) {
+      const code = extractFirebaseErrorCode(caught)
+      console.warn('[eduverse-auth] Profile sync retry failed:', code || 'unknown')
+      setProfileSyncError(mapFirestoreProfileErrorMessage(code))
+    } finally {
+      setProfileSyncBusy(false)
+    }
+  }
+
   async function handleSignOut() {
     await signOut(getFirebaseServices()!.auth)
     setUser(null)
     setVerificationMessage('')
+    setProfileSyncError('')
     mutate(undefined, { revalidate: false })
   }
 
@@ -83,8 +130,14 @@ export function EduverseApp() {
           <p className="eyebrow">SATU LANGKAH LAGI</p>
           <h1>Verifikasi email Anda</h1>
           <p className="verification-copy">Tautan verifikasi dikirim ke <strong>{user.email}</strong>. Verifikasi diperlukan sebelum mengajukan atau membuka workspace sekolah.</p>
+          {profileSyncError && <p className="form-feedback form-feedback-error" role="alert">{profileSyncError}</p>}
           {verificationError && <p className="form-feedback form-feedback-error" role="alert">{verificationError}</p>}
           {verificationMessage && <p className="form-feedback form-feedback-success" role="status">{verificationMessage}</p>}
+          {profileSyncError && (
+            <button className="secondary-action verification-secondary" onClick={retryProfileSync} disabled={profileSyncBusy}>
+              {profileSyncBusy ? 'Menyinkronkan profil…' : 'Coba simpan profil lagi'}
+            </button>
+          )}
           <button className="primary-action" onClick={refreshVerification}><span>Saya sudah verifikasi</span><RefreshCw aria-hidden="true" /></button>
           <button className="secondary-action verification-secondary" onClick={resendVerification}>Kirim ulang email verifikasi</button>
           <button className="back-link" onClick={handleSignOut}><LogOut aria-hidden="true" /> Keluar dari akun</button>
