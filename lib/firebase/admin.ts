@@ -9,10 +9,18 @@ function cleanEnv(value: string | undefined): string | undefined {
   return trimmed ? trimmed : undefined
 }
 
-const appletProjectId =
+const rawAppletProjectId =
   cleanEnv(appletConfig?.projectId) && appletConfig.projectId !== 'remixed-project-id'
     ? cleanEnv(appletConfig.projectId)
     : undefined
+
+const hasAdminEnv = Boolean(
+  cleanEnv(process.env.FIREBASE_ADMIN_CLIENT_EMAIL) &&
+  cleanEnv(process.env.FIREBASE_ADMIN_PRIVATE_KEY),
+)
+
+const useAppletConfig = Boolean(rawAppletProjectId) && !(Boolean(cleanEnv(process.env.VERCEL)) && hasAdminEnv)
+const appletProjectId = useAppletConfig ? rawAppletProjectId : undefined
 
 const firestoreDatabaseId = appletProjectId
   ? cleanEnv(appletConfig.firestoreDatabaseId)

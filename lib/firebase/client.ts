@@ -25,6 +25,13 @@ const envConfig = {
   appId: cleanEnv(process.env.NEXT_PUBLIC_FIREBASE_APP_ID),
 }
 
+const hasEnvConfig = Boolean(
+  envConfig.apiKey &&
+  envConfig.authDomain &&
+  envConfig.projectId &&
+  envConfig.appId,
+)
+
 const hasAppletConfig = Boolean(
   cleanEnv(appletConfig?.apiKey) &&
   cleanEnv(appletConfig?.authDomain) &&
@@ -33,7 +40,10 @@ const hasAppletConfig = Boolean(
   cleanEnv(appletConfig?.appId),
 )
 
-const config = hasAppletConfig
+const preferVercelEnv = Boolean(cleanEnv(process.env.NEXT_PUBLIC_VERCEL_ENV)) && hasEnvConfig
+const useAppletConfig = hasAppletConfig && !preferVercelEnv
+
+const config = useAppletConfig
   ? {
       apiKey: cleanEnv(appletConfig.apiKey),
       authDomain: cleanEnv(appletConfig.authDomain),
@@ -44,7 +54,7 @@ const config = hasAppletConfig
     }
   : envConfig
 
-const firestoreDatabaseId = hasAppletConfig
+const firestoreDatabaseId = useAppletConfig
   ? cleanEnv(appletConfig.firestoreDatabaseId)
   : cleanEnv(process.env.NEXT_PUBLIC_FIREBASE_FIRESTORE_DATABASE_ID)
 
