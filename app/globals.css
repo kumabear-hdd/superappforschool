@@ -124,7 +124,7 @@
 .primary-action svg, .secondary-action svg, .quiet-action svg, .back-link svg { width: 16px; height: 16px; }
 .primary-action svg:last-child { margin-left: auto; }
 .auth-submit { width: 100%; margin-top: 4px; }
-.secondary-action { min-height: 40px; padding: 0 13px; border: 1px solid #dce4dd; border-radius: 8px; color: #355247; background: #fff; }
+.secondary-action { min-height: 40px; padding: 0 13px; border: 1px solid #dce4dd; border-radius: 8px; color: #355247; background: #fff; text-decoration: none; }
 .secondary-action:hover:not(:disabled) { background: #f2f6f3; }
 .quiet-action { min-height: 36px; padding: 0 10px; border-radius: 8px; color: #506159; background: transparent; }
 .quiet-action:hover { background: #f0f3f0; }

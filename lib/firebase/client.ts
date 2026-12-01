@@ -3,6 +3,7 @@ import { getAuth, type Auth } from 'firebase/auth'
 import { connectFirestoreEmulator, getFirestore, type Firestore } from 'firebase/firestore'
 import { connectStorageEmulator, getStorage, type FirebaseStorage } from 'firebase/storage'
 import appletConfig from '../../firebase-applet-config.json'
+import { sanitizeFirebaseConfigValue } from './auth-flow'
 
 export type FirebaseServices = {
   app: FirebaseApp
@@ -11,10 +12,7 @@ export type FirebaseServices = {
   storage: FirebaseStorage
 }
 
-function cleanEnv(value: string | undefined): string | undefined {
-  const trimmed = value?.trim()
-  return trimmed ? trimmed : undefined
-}
+const cleanEnv = sanitizeFirebaseConfigValue
 
 const envConfig = {
   apiKey: cleanEnv(process.env.NEXT_PUBLIC_FIREBASE_API_KEY),

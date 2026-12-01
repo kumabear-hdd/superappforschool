@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
+import { isPopupBlockedErrorCode, sanitizeFirebaseConfigValue, shouldFallbackToRedirectSignIn } from '../lib/firebase/auth-flow.ts'
 import { buildAuthDiagnostic, extractFirebaseErrorCode, mapAuthErrorMessage, mapFirestoreProfileErrorMessage } from '../lib/firebase/auth-messages.ts'
+import { getWorkspacesSwrKey } from '../lib/firebase/workspace-state.ts'
 import { apiResponse, EduverseApiError, readJsonObject } from '../lib/server/eduverse-http.ts'
 import { hasSchoolPermission, hasVerifiedEmail, isActiveSchoolRecord, isPlatformAdminRecord, parseBearerToken } from '../lib/server/eduverse-policy.ts'
 
@@ -142,3 +144,57 @@ test('buildAuthDiagnostic preserves server-converted Firebase codes and classifi
   assert.equal(initDiagnostic.errorCode, null)
   assert.equal(initDiagnostic.errorSource, 'firebase-init')
 })
+
+test('getWorkspacesSwrKey stays stable across token refreshes and gates on verified email', () => {
+  assert.equal(getWorkspacesSwrKey(null, true), null)
+  assert.equal(getWorkspacesSwrKey('', true), null)
+  assert.equal(getWorkspacesSwrKey('   ', true), null)
+  assert.equal(getWorkspacesSwrKey('uid-123', false), null)
+  assert.deepEqual(getWorkspacesSwrKey('uid-123', true), ['my-schools', 'uid-123'])
+  assert.deepEqual(getWorkspacesSwrKey(' uid-123 ', true), ['my-schools', 'uid-123'])
+})
+
+test('apiResponse maps Firestore Admin gRPC errors to actionable 503 responses without internal leaks', async () => {
+  const cases = [
+    { raw: { code: 7, details: 'internal secret stack' }, expectedCode: 'permission-denied' },
+    { raw: { code: 'permission-denied' }, expectedCode: 'permission-denied' },
+    { raw: { code: 9, details: 'https://console.firebase.google.com/...' }, expectedCode: 'failed-precondition' },
+    { raw: { code: 'failed-precondition' }, expectedCode: 'failed-precondition' },
+    { raw: { code: 5 }, expectedCode: 'not-found' },
+    { raw: { code: 'not-found' }, expectedCode: 'not-found' },
+    { raw: { code: 14 }, expectedCode: 'unavailable' },
+    { raw: { code: 4 }, expectedCode: 'unavailable' },
+  ]
+
+  for (const testCase of cases) {
+    const response = await apiResponse(async () => {
+      throw testCase.raw
+    })
+    assert.equal(response.status, 503)
+    assert.equal(response.headers.get('cache-control'), 'no-store')
+    const body = await response.json()
+    assert.equal(body.error.code, testCase.expectedCode)
+    assert.equal(typeof body.error.message, 'string')
+    assert.ok(body.error.message.length > 0)
+    assert.doesNotMatch(body.error.message, /internal secret stack/i)
+  }
+})
+
+test('sanitizeFirebaseConfigValue strips quotes, escaped newlines, whitespace, and stringified null/undefined', () => {
+  assert.equal(sanitizeFirebaseConfigValue('  "AIzaSyTestKey123\\n"  '), 'AIzaSyTestKey123')
+  assert.equal(sanitizeFirebaseConfigValue(" 'eduverse.firebaseapp.com' "), 'eduverse.firebaseapp.com')
+  assert.equal(sanitizeFirebaseConfigValue('undefined'), undefined)
+  assert.equal(sanitizeFirebaseConfigValue('"null"'), undefined)
+  assert.equal(sanitizeFirebaseConfigValue('   '), undefined)
+})
+
+test('Google sign-in redirect fallback triggers only outside embedded iframes for popup-blocked errors', () => {
+  assert.equal(isPopupBlockedErrorCode('auth/popup-blocked'), true)
+  assert.equal(isPopupBlockedErrorCode('auth/operation-not-supported-in-this-environment'), true)
+  assert.equal(isPopupBlockedErrorCode('auth/popup-closed-by-user'), false)
+  assert.equal(shouldFallbackToRedirectSignIn('auth/popup-blocked', false), true)
+  assert.equal(shouldFallbackToRedirectSignIn('auth/popup-blocked', true), false)
+  assert.equal(shouldFallbackToRedirectSignIn('auth/unauthorized-domain', false), false)
+})
+
+

@@ -2,12 +2,10 @@ import { cert, getApps, initializeApp } from 'firebase-admin/app'
 import { getAuth } from 'firebase-admin/auth'
 import { getFirestore } from 'firebase-admin/firestore'
 import appletConfig from '../../firebase-applet-config.json'
+import { sanitizeFirebaseConfigValue } from '@/lib/firebase/auth-flow'
 import { EduverseApiError } from '@/lib/server/eduverse-http'
 
-function cleanEnv(value: string | undefined): string | undefined {
-  const trimmed = value?.trim()
-  return trimmed ? trimmed : undefined
-}
+const cleanEnv = sanitizeFirebaseConfigValue
 
 const rawAppletProjectId =
   cleanEnv(appletConfig?.projectId) && appletConfig.projectId !== 'remixed-project-id'
@@ -16,7 +14,7 @@ const rawAppletProjectId =
 
 const hasAdminEnv = Boolean(
   cleanEnv(process.env.FIREBASE_ADMIN_CLIENT_EMAIL) &&
-  cleanEnv(process.env.FIREBASE_ADMIN_PRIVATE_KEY),
+  process.env.FIREBASE_ADMIN_PRIVATE_KEY?.trim(),
 )
 
 const useAppletConfig = Boolean(rawAppletProjectId) && !(Boolean(cleanEnv(process.env.VERCEL)) && hasAdminEnv)

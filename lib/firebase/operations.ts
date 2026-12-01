@@ -18,6 +18,26 @@ function requireServices() {
   return services
 }
 
+const REQUEST_TIMEOUT_MS = 15_000
+
+async function fetchWithTimeout(input: string, init: RequestInit): Promise<Response> {
+  const controller = new AbortController()
+  const timer = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS)
+  try {
+    return await fetch(input, { ...init, signal: controller.signal })
+  } catch (error) {
+    if (error instanceof Error && error.name === 'AbortError') {
+      const timeoutError = new Error('Permintaan ke server melebihi batas waktu. Periksa koneksi dan konfigurasi Firebase server, lalu coba lagi.') as Error & { code?: string; status?: number }
+      timeoutError.code = 'deadline-exceeded'
+      timeoutError.status = 504
+      throw timeoutError
+    }
+    throw error
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
 async function apiRequest<T>(path: string, method = 'GET', body?: unknown): Promise<T> {
   const services = requireServices()
   await services.auth.authStateReady()
@@ -26,7 +46,7 @@ async function apiRequest<T>(path: string, method = 'GET', body?: unknown): Prom
 
   const send = async (forceRefresh: boolean) => {
     const idToken = await user.getIdToken(forceRefresh)
-    return fetch(path, {
+    return fetchWithTimeout(path, {
       method,
       cache: 'no-store',
       headers: {

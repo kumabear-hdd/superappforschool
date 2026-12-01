@@ -70,7 +70,7 @@ const authErrorMessages: Record<string, string> = {
   'auth/missing-recaptcha-token': 'Token verifikasi keamanan reCAPTCHA tidak tersedia. Muat ulang halaman dan coba lagi.',
   'auth/invalid-recaptcha-token': 'Verifikasi keamanan reCAPTCHA gagal. Muat ulang halaman dan coba lagi.',
   'auth/popup-closed-by-user': 'Jendela masuk Google ditutup sebelum selesai.',
-  'auth/popup-blocked': 'Pop-up diblokir oleh browser. Izinkan pop-up untuk melanjutkan.',
+  'auth/popup-blocked': 'Pop-up Google diblokir oleh browser atau iframe. Izinkan pop-up, buka di tab baru, atau gunakan alur redirect Google.',
   'auth/cancelled-popup-request': 'Permintaan masuk Google dibatalkan.',
   'auth/account-exists-with-different-credential': 'Email ini sudah terdaftar dengan metode masuk lain.',
   'auth/requires-recent-login': 'Sesi Anda perlu masuk ulang untuk melanjutkan tindakan ini.',
@@ -96,7 +96,7 @@ export function mapAuthErrorMessage(code: string): string {
       return `Kunci API Firebase memblokir domain/referer ini (${code}). Periksa pembatasan HTTP referrer pada Google Cloud API Key.`
     }
     if (normalized.includes('api-key-not-valid') || normalized.includes('api_key_invalid')) {
-      return `Kunci API Firebase tidak valid (${code}). Periksa NEXT_PUBLIC_FIREBASE_API_KEY.`
+      return `Kunci API Firebase tidak valid (${code}). Periksa NEXT_PUBLIC_FIREBASE_API_KEY di environment deployment tanpa tanda kutip/spasi lalu redeploy.`
     }
     if (normalized.includes('configuration-not-found')) {
       return `Konfigurasi Firebase Authentication belum ditemukan pada proyek (${code}). Pastikan Authentication sudah diaktifkan di Firebase Console.`

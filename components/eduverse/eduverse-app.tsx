@@ -11,15 +11,20 @@ import { PlatformConsole } from './platform-console'
 import { OwnerInvitations } from './owner-invitations'
 import { getFirebaseServices, isFirebaseConfigured } from '@/lib/firebase/client'
 import { extractFirebaseErrorCode, mapFirestoreProfileErrorMessage } from '@/lib/firebase/auth-messages'
+import { getWorkspacesSwrKey } from '@/lib/firebase/workspace-state'
 import { syncUserProfile } from '@/lib/firebase/user-profile'
 import { getMySchools } from '@/lib/firebase/operations'
 
 export function EduverseApp() {
   const [user, setUser] = useState<User | null>(null)
-  const [authVersion, setAuthVersion] = useState(0)
+  const [emailVerified, setEmailVerified] = useState(false)
   const [authReady, setAuthReady] = useState(false)
   const configured = isFirebaseConfigured()
-  const { data: workspaces, error, isLoading, mutate } = useSWR(user?.emailVerified ? ['my-schools', user.uid, authVersion] : null, getMySchools, { shouldRetryOnError: false })
+  const swrKey = getWorkspacesSwrKey(user?.uid, emailVerified)
+  const { data: workspaces, error, isLoading, mutate } = useSWR(swrKey, getMySchools, {
+    shouldRetryOnError: false,
+    revalidateOnFocus: false,
+  })
   const [verificationMessage, setVerificationMessage] = useState('')
   const [verificationError, setVerificationError] = useState('')
   const [profileSyncError, setProfileSyncError] = useState('')
@@ -34,7 +39,7 @@ export function EduverseApp() {
     }
     return onIdTokenChanged(services.auth, (nextUser) => {
       setUser(nextUser)
-      setAuthVersion((version) => version + 1)
+      setEmailVerified(Boolean(nextUser?.emailVerified))
       setAuthReady(true)
       if (!nextUser) setProfileSyncError('')
     })
@@ -72,7 +77,7 @@ export function EduverseApp() {
       await services.auth.currentUser?.getIdToken(true)
       const currentUser = services.auth.currentUser
       setUser(currentUser)
-      setAuthVersion((version) => version + 1)
+      setEmailVerified(Boolean(currentUser?.emailVerified))
       if (currentUser?.emailVerified) setVerificationMessage('Email terverifikasi. Workspace sedang dimuat.')
     } catch {
       setVerificationError('Status verifikasi belum dapat diperbarui. Periksa koneksi dan coba lagi.')
@@ -113,6 +118,7 @@ export function EduverseApp() {
   async function handleSignOut() {
     await signOut(getFirebaseServices()!.auth)
     setUser(null)
+    setEmailVerified(false)
     setVerificationMessage('')
     setProfileSyncError('')
     mutate(undefined, { revalidate: false })
@@ -121,7 +127,7 @@ export function EduverseApp() {
   if (!authReady) return <LoadingState label="Menyiapkan sesi EDUVERSE" />
   if (!user) return <AuthScreen firebaseReady={configured} />
 
-  if (!user.emailVerified) {
+  if (!emailVerified) {
     return (
       <main className="verification-screen">
         <section className="verification-card">
@@ -146,17 +152,14 @@ export function EduverseApp() {
     )
   }
 
-  if (isLoading) return <LoadingState label="Memeriksa keanggotaan sekolah" />
-  if (error) {
+  if (error && !workspaces) {
     const status = typeof error === 'object' && error && 'status' in error ? Number((error as { status?: unknown }).status) : undefined
     const errorMessage = error instanceof Error && error.message
       ? error.message
       : 'Layanan workspace belum tersedia. Periksa koneksi dan coba lagi.'
     const description = status === 401
       ? `${errorMessage} Pastikan konfigurasi proyek Firebase klien dan server cocok, lalu coba muat ulang atau masuk kembali.`
-      : status === 412
-        ? errorMessage
-        : errorMessage
+      : errorMessage
 
     return (
       <main className="verification-screen"><section className="verification-card">
@@ -168,6 +171,8 @@ export function EduverseApp() {
       </section></main>
     )
   }
+
+  if (isLoading || !workspaces) return <LoadingState label="Memeriksa keanggotaan sekolah" />
 
   if (workspaces?.isPlatformAdmin && workspaces.schools.length === 0) return <PlatformConsole onSignOut={handleSignOut} />
   if (!workspaces?.schools.length && workspaces?.invitations.length) return <OwnerInvitations invitations={workspaces.invitations} onAccepted={() => mutate()} />

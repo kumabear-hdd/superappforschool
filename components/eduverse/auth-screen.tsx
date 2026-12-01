@@ -1,8 +1,9 @@
 'use client'
 
-import { useState, type FormEvent } from 'react'
-import { createUserWithEmailAndPassword, GoogleAuthProvider, sendEmailVerification, sendPasswordResetEmail, signInWithEmailAndPassword, signInWithPopup, updateProfile, type User } from 'firebase/auth'
-import { ArrowRight, BookOpenCheck, RefreshCw, ShieldCheck, Sparkles } from 'lucide-react'
+import { useEffect, useState, type FormEvent } from 'react'
+import { createUserWithEmailAndPassword, getRedirectResult, GoogleAuthProvider, sendEmailVerification, sendPasswordResetEmail, signInWithEmailAndPassword, signInWithPopup, signInWithRedirect, updateProfile, type User } from 'firebase/auth'
+import { ArrowRight, BookOpenCheck, ExternalLink, RefreshCw, ShieldCheck, Sparkles } from 'lucide-react'
+import { isPopupBlockedErrorCode, shouldFallbackToRedirectSignIn } from '@/lib/firebase/auth-flow'
 import { buildAuthDiagnostic, extractFirebaseErrorCode, type AuthDiagnostic } from '@/lib/firebase/auth-messages'
 import { getFirebaseServices } from '@/lib/firebase/client'
 import { syncUserProfile } from '@/lib/firebase/user-profile'
@@ -26,6 +27,39 @@ export function AuthScreen({ firebaseReady }: { firebaseReady: boolean }) {
   const [message, setMessage] = useState('')
   const [diagnostic, setDiagnostic] = useState<AuthDiagnostic | null>(null)
   const [pendingProfileUser, setPendingProfileUser] = useState<User | null>(null)
+  const [popupFallbackUrl, setPopupFallbackUrl] = useState<string | null>(null)
+  const [canTryRedirect, setCanTryRedirect] = useState(false)
+
+  useEffect(() => {
+    const services = getFirebaseServices()
+    if (!services) return
+    let active = true
+
+    getRedirectResult(services.auth)
+      .then(async (result) => {
+        if (!active || !result?.user) return
+        try {
+          await syncUserProfile(services.db, result.user, undefined, { updateExisting: true })
+          if (active) setPendingProfileUser(null)
+        } catch (caught) {
+          if (!active) return
+          const profileDiagnostic = buildAuthDiagnostic('firestore-profile-sync', caught)
+          logSafeAuthDiagnostic(profileDiagnostic)
+          setPendingProfileUser(result.user)
+          setDiagnostic(profileDiagnostic)
+        }
+      })
+      .catch((caught) => {
+        if (!active) return
+        const redirectDiagnostic = buildAuthDiagnostic('auth-google-signin', caught)
+        logSafeAuthDiagnostic(redirectDiagnostic)
+        setDiagnostic(redirectDiagnostic)
+      })
+
+    return () => {
+      active = false
+    }
+  }, [])
 
   function resolveFirebaseServices(): ReturnType<typeof getFirebaseServices> {
     try {
@@ -174,21 +208,47 @@ export function AuthScreen({ firebaseReady }: { firebaseReady: boolean }) {
   async function handleGoogleSignIn() {
     setMessage('')
     setDiagnostic(null)
+    setPopupFallbackUrl(null)
+    setCanTryRedirect(false)
     const services = resolveFirebaseServices()
     if (!services) return
+
+    const provider = new GoogleAuthProvider()
+    provider.setCustomParameters({ prompt: 'select_account' })
+    const isEmbedded = typeof window !== 'undefined' && window.self !== window.top
 
     setBusy(true)
     try {
       let signedInUser: User
       try {
-        const provider = new GoogleAuthProvider()
-        provider.setCustomParameters({ prompt: 'select_account' })
         const credential = await signInWithPopup(services.auth, provider)
         signedInUser = credential.user
       } catch (caught) {
+        const code = extractFirebaseErrorCode(caught)
+        if (shouldFallbackToRedirectSignIn(code, isEmbedded)) {
+          try {
+            setMessage('Pop-up diblokir browser. Mengalihkan ke halaman masuk Google…')
+            await signInWithRedirect(services.auth, provider)
+            return
+          } catch (redirectCaught) {
+            const redirectDiagnostic = buildAuthDiagnostic('auth-google-signin', redirectCaught)
+            logSafeAuthDiagnostic(redirectDiagnostic)
+            setDiagnostic(redirectDiagnostic)
+            setMessage('')
+            return
+          }
+        }
+
         const googleDiagnostic = buildAuthDiagnostic('auth-google-signin', caught)
         logSafeAuthDiagnostic(googleDiagnostic)
         setDiagnostic(googleDiagnostic)
+        if (isPopupBlockedErrorCode(code)) {
+          if (isEmbedded && typeof window !== 'undefined') {
+            setPopupFallbackUrl(window.location.href)
+          } else {
+            setCanTryRedirect(true)
+          }
+        }
         return
       }
 
@@ -202,6 +262,25 @@ export function AuthScreen({ firebaseReady }: { firebaseReady: boolean }) {
         setDiagnostic(profileDiagnostic)
       }
     } finally {
+      setBusy(false)
+    }
+  }
+
+  async function handleGoogleRedirectSignIn() {
+    setMessage('')
+    setDiagnostic(null)
+    const services = resolveFirebaseServices()
+    if (!services) return
+
+    const provider = new GoogleAuthProvider()
+    provider.setCustomParameters({ prompt: 'select_account' })
+    setBusy(true)
+    try {
+      await signInWithRedirect(services.auth, provider)
+    } catch (caught) {
+      const redirectDiagnostic = buildAuthDiagnostic('auth-google-signin', caught)
+      logSafeAuthDiagnostic(redirectDiagnostic)
+      setDiagnostic(redirectDiagnostic)
       setBusy(false)
     }
   }
@@ -267,6 +346,18 @@ export function AuthScreen({ firebaseReady }: { firebaseReady: boolean }) {
               <button className="secondary-action auth-submit" type="button" onClick={handleRetryProfileSync} disabled={busy}>
                 <RefreshCw aria-hidden="true" />
                 <span>Coba simpan profil lagi</span>
+              </button>
+            )}
+            {popupFallbackUrl && (
+              <a className="secondary-action auth-submit" href={popupFallbackUrl} target="_blank" rel="noopener noreferrer">
+                <ExternalLink aria-hidden="true" />
+                <span>Buka di tab baru untuk masuk Google</span>
+              </a>
+            )}
+            {canTryRedirect && (
+              <button className="secondary-action auth-submit" type="button" onClick={handleGoogleRedirectSignIn} disabled={busy}>
+                <ExternalLink aria-hidden="true" />
+                <span>Lanjutkan lewat halaman Google (tanpa pop-up)</span>
               </button>
             )}
             <button className="primary-action auth-submit" type="submit" disabled={busy || !firebaseReady}>
