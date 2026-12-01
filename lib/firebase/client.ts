@@ -2,6 +2,7 @@ import { getApp, getApps, initializeApp, type FirebaseApp } from 'firebase/app'
 import { getAuth, type Auth } from 'firebase/auth'
 import { connectFirestoreEmulator, getFirestore, type Firestore } from 'firebase/firestore'
 import { connectStorageEmulator, getStorage, type FirebaseStorage } from 'firebase/storage'
+import appletConfig from '../../firebase-applet-config.json'
 
 export type FirebaseServices = {
   app: FirebaseApp
@@ -15,7 +16,7 @@ function cleanEnv(value: string | undefined): string | undefined {
   return trimmed ? trimmed : undefined
 }
 
-const config = {
+const envConfig = {
   apiKey: cleanEnv(process.env.NEXT_PUBLIC_FIREBASE_API_KEY),
   authDomain: cleanEnv(process.env.NEXT_PUBLIC_FIREBASE_AUTH_DOMAIN),
   projectId: cleanEnv(process.env.NEXT_PUBLIC_FIREBASE_PROJECT_ID),
@@ -24,8 +25,31 @@ const config = {
   appId: cleanEnv(process.env.NEXT_PUBLIC_FIREBASE_APP_ID),
 }
 
+const hasAppletConfig = Boolean(
+  cleanEnv(appletConfig?.apiKey) &&
+  cleanEnv(appletConfig?.authDomain) &&
+  cleanEnv(appletConfig?.projectId) &&
+  appletConfig.projectId !== 'remixed-project-id' &&
+  cleanEnv(appletConfig?.appId),
+)
+
+const config = hasAppletConfig
+  ? {
+      apiKey: cleanEnv(appletConfig.apiKey),
+      authDomain: cleanEnv(appletConfig.authDomain),
+      projectId: cleanEnv(appletConfig.projectId),
+      storageBucket: cleanEnv(appletConfig.storageBucket),
+      messagingSenderId: cleanEnv(appletConfig.messagingSenderId),
+      appId: cleanEnv(appletConfig.appId),
+    }
+  : envConfig
+
+const firestoreDatabaseId = hasAppletConfig
+  ? cleanEnv(appletConfig.firestoreDatabaseId)
+  : cleanEnv(process.env.NEXT_PUBLIC_FIREBASE_FIRESTORE_DATABASE_ID)
+
 export function isFirebaseConfigured() {
-  return Object.values(config).every((value) => Boolean(value))
+  return Boolean(config.apiKey && config.authDomain && config.projectId && config.appId)
 }
 
 let cachedServices: FirebaseServices | null = null
@@ -36,10 +60,14 @@ export function getFirebaseServices(): FirebaseServices | null {
   if (cachedServices) return cachedServices
 
   const app = getApps().length ? getApp() : initializeApp(config)
+  const db = firestoreDatabaseId && firestoreDatabaseId !== '(default)'
+    ? getFirestore(app, firestoreDatabaseId)
+    : getFirestore(app)
+
   const services = {
     app,
     auth: getAuth(app),
-    db: getFirestore(app),
+    db,
     storage: getStorage(app),
   }
 
